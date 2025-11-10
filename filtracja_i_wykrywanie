@@ -1,0 +1,282 @@
+#include <algorithm>
+#include <iostream>
+#include <fstream>
+#include <string>
+#include <cmath>
+#include <vector>
+using namespace std;
+
+//klasa umożliwiajacą przechowanie numeru próbki i amplitudy danych w jednej tablicy
+class ZalamkiR
+{
+public:
+	int nr_probki; //numer próbki, przy którym wystepuję załamek R
+	double max_amp; //amplituda załamka R
+
+	ZalamkiR(int i, double value) //konstruktor przypisujący wartości do pól klasy
+	{
+		nr_probki=i;
+		max_amp=value;
+	}
+
+	ZalamkiR znajdzR(double tab[], int nr); //funkcja znajdująca załamek R na zakresie 94 próbek
+};
+
+//deklaracje funkcji filtrujących dane i funkcji pomocniczych
+//dokladne wytłumaczenie działania poszczególnej funkcji znajduje się wraz z jej definicją pod funkcją main()
+float wylicz_zakres(double tab[], int range);
+void filtr_a(double tab_oryginal[], double tab_filtered[],int range);
+void filtr_b(double tab_oryginal[], double tab_filtered[],int range);
+void filtr_c(double tab_oryginal[], double tab_filtered[],int range);
+void filtr_d(double tab_oryginal[], double tab_filtered[],int range);
+ZalamkiR znajdzR(double tab[], int nr);
+int progowanie(double tab[], vector<ZalamkiR> numery, int nr, double max);
+
+int main()
+{
+	const long long int range=650000; //liczba próbek do wczytania z pliku
+	string temp; //zmienna pomocnicza do wczytania linii z pliku csv
+	auto* samples=new double[range]; //dynamiczna alokacja tablicy na oryginalne dane z pliku
+	//alokujemy tablicę dynamicznie, ponieważ liczba próbek jest zbyt duża by trzymać te dane na stosie
+
+	//----------------------------------------------------------------------------------------------------
+	//1. Otworzenie pliku CSV i pobranie danych do tablicy
+	//----------------------------------------------------------------------------------------------------
+	ifstream reader("samples_115.csv"); //otwarcie pliku z danymi
+
+	//pominięcie dwóch linii nagłówka z pliku
+	getline(reader, temp);
+	getline(reader,temp);
+
+	//wczytywanie danych z pliku
+	for (int i=0; reader.good() && i<range; i++)
+	{
+		//pobranie tymczasowego stringu
+		getline(reader, temp, ','); //pominięcie kolumny z numerem próbki
+		getline(reader, temp); //pobranie wartości sygnału (amplitudy)
+
+		//zmiana stringu na liczbę zmiennoprzecinkową i zapisanie danych w tablicy 'samples'
+		double sample=stof(temp);
+		samples[i] = sample;
+	}
+
+	//----------------------------------------------------------------------------------------------------
+	//2. Przetwarzanie danych wykonane etapami
+	//----------------------------------------------------------------------------------------------------
+	auto* a=new double[range];; //tablica na nową serię danych
+	filtr_a(samples,a,range); //filtr_a – wzmocnienie amplitudy razy 200
+
+	auto* b=new double[range];; //-||-
+	filtr_b(a,b,range); //filtr_b – filtr górnoprzepustowy (usuwa składową stałą)
+
+	auto* c=new double[range]; //-||-
+	filtr_c(b,c,range); //filtr_c – filtr dolnoprzepustowy (wygładzanie sygnału)
+
+	auto* d=new double[range];// -||-
+	filtr_d(c,d,range); //filtr_d – operacja nieliniowa (potęgowanie wartości)
+
+	//----------------------------------------------------------------------------------------------------
+	//3. Obliczenie zakresu (różnicy max-min) dla danych na różnych etapach przetwarzania
+	//----------------------------------------------------------------------------------------------------
+	float zakres=wylicz_zakres(samples,range);
+	float zakres_a=wylicz_zakres(a,range);
+	float zakres_b=wylicz_zakres(b,range);
+	float zakres_c=wylicz_zakres(c,range);
+	float zakres_d=wylicz_zakres(d,range);
+
+	//----------------------------------------------------------------------------------------------------
+	//4. Rysowanie wykresu w konsoli dla pierwszych 1000 probek
+	//----------------------------------------------------------------------------------------------------
+	double szerokosc=160; //szerokość wykresu w znakach
+	double zero=szerokosc/2; //pozycja środka wykresu
+
+	for(int i=0; i<1000; i++)
+	{
+		//przeskalowanie wartości względem zakresu, by dane w różnych zakresach były widoczne
+		int offset=static_cast<int>((samples[i]/(zakres))*(szerokosc/2));
+		int offset_a=static_cast<int>((a[i]/(zakres_a))*(szerokosc/2));
+		int offset_b=static_cast<int>((b[i]/(zakres_b))*(szerokosc/2));
+		int offset_c=static_cast<int>((c[i]/(zakres_c))*(szerokosc/2));
+		int offset_d=static_cast<int>((d[i]/(zakres_d))*(szerokosc/2));
+
+		for(int j=0; j<szerokosc; j++)
+		{
+			//wypisanie odpowiedniego znacznika danych
+			if(j==(zero+offset)) cout <<"*"; //oryginalne dane
+			else if(j==(zero+offset_a)) cout <<"^"; //po filtrze a
+			else if (j==(zero+offset_b)) cout <<"&"; //po filtrze b
+			else if(j==(zero+offset_c)) cout <<"%"; //po filtrze c
+			else if(j==(zero+offset_d)) cout <<"@"; //po filtrze d
+			else cout << " "; //wypisanie spacji jeśli nie znaleziono próbki do wypisania
+		}
+		cout << endl;
+	}
+
+	//----------------------------------------------------------------------------------------------------
+	//5. Wykrywanie załamków R
+	//----------------------------------------------------------------------------------------------------
+	//ustawienie maksimum i indeksu próbki na pierwszej próbce
+	double maximum=d[0];
+	int nr_probki=0;
+
+	//5.1 Szukanie pierwszego maksimum w 1080 próbkach
+	for(int i=0; i<1080; i++)
+	{
+		if (d[i]>maximum)
+		{
+			maximum=d[i]; //zapamiętanie wartości maksymalnej
+			nr_probki=i; //zapamiętanie indeksu wartości maksymalnej
+		}
+	}
+
+	vector<ZalamkiR> nr_i_amp; //wektor przechowujący numer próbki i amplitudę znalezionych załamków R
+	//używamy wektora, a nie tablicy, ponieważ nie wiemy ile załamków znajdziemy
+
+	//5.2 Iteracja po całym pliku, w celu znajdowania kolejnych załamków R
+	for(int i=nr_probki; i<range; i++)
+	{
+		i+=72; //pominięcie 72 próbek (State 2)
+		i=progowanie(d,nr_i_amp,i, maximum); //progowanie do następnego załamka (State 3)
+		if (i+94>=range) break; //przerwanie pętli, jeśli jest koniec danych
+		nr_i_amp.push_back(znajdzR(d,i)); //znalezienie maksimum na 94 próbkach i dodanie go do wektora (State 1)
+	}
+
+	cout << "Liczba znalezionych zalamkow R: " << nr_i_amp.size() << endl;
+
+	reader.close(); //zamknięcie pliku
+	//zwolnienie pamięci po dynamicznych tablicach
+	delete[] samples;
+	delete[] a;
+	delete[] b;
+	delete[] c;
+	delete[] d;
+
+	return 0;
+}
+
+//Funkcja obliczająca zakres wartości tablicy
+float wylicz_zakres(double tab[], int range)
+{
+	float zakres; //zmienna przechowująca zwracany wynik
+	//ustawienie maksimum i minimum na pierwszej próbce
+	double maximum=tab[0];
+	double minimum=tab[0];
+
+	for(int i=0;i<range;i++)
+	{
+		if (tab[i]>maximum) maximum=tab[i]; //aktualizacja maksimum
+		if (tab[i]<minimum) minimum=tab[i]; //aktualizacja minimum
+	}
+
+	zakres=fabs(maximum-minimum); //obliczenie zakresu
+
+	return zakres;
+}
+
+//Filtr A: wzmocnienie sygnału
+void filtr_a(double tab_oryginal[], double tab_filtered[],int range)
+{
+	for (int i=0;i<range;i++)
+	{
+		tab_filtered[i]=tab_oryginal[i]*200; //mnożenie każdej próbki razy 200
+	}
+}
+
+//Filtr B: filtr górnoprzepustowy
+void filtr_b(double tab_oryginal[],double tab_filtered[], int range)
+{
+	for(int i=0; i<range; i++)
+	{
+		if(i<7) tab_filtered[i]=0; //ustawienie wartości pierwszych 7 próbek na 0
+		else
+		{
+			//w przefiltrowanej tablicy każda próbka pomniejszona jest o wartość próbki o 7 indeksów przed nią
+			tab_filtered[i]=tab_oryginal[i]-tab_oryginal[i-7];
+		}
+	}
+}
+
+//Filtr C: filtr dolnoprzepustowy
+void filtr_c(double tab_oryginal[],double tab_filtered[], int range)
+{
+	for(int i=0; i<range;i++)
+	{
+		if(i<7) tab_filtered[i]=0; //ustawienie wartości pierwszych 7 próbek na 0
+		else
+		{
+			//wyliczenie sumy wartości 8 kolejnych próbek
+			float suma=0;
+			int N=8;
+
+			for(int k=0;k<(N-1); k++)
+			{
+				suma+=tab_oryginal[i-k];
+			}
+
+			//zapisanie wartości średniej w tablicy przefiltrowanej
+			tab_filtered[i]=suma/N;
+		}
+	}
+}
+
+//Filtr D: operacja nieliniowa (kwadratowanie wartości)
+void filtr_d(double tab_oryginal[], double tab_filtered[], int range)
+{
+	for(int i=0; i<range; i++)
+	{
+		tab_filtered[i]=tab_oryginal[i]*tab_oryginal[i]; //podniesienie każdej wartości do kwadratu
+	}
+}
+
+//Funkcja znajdująca maksimum w przedziale 94 próbek (State 1)
+ZalamkiR znajdzR(double tab[], int nr)
+{
+	//ustawienie maksimum i indeksu próbki na próbce od próbke znalezionej przez progowanie
+	double max=tab[nr];
+	int indeks=nr;
+
+	for(int i=0; i<94 && nr+i<650000; i++)
+	{
+		if (tab[nr+i]>max) max=tab[nr+i]; //aktualizacja maksimum
+		indeks=nr+i; // zapisanie indeksu maksimum
+	}
+
+	ZalamkiR temp(indeks,max); //utworzenie tymczasowego obiektu klasy ZalamkiR
+	//obiekt zawiera informacje o indeksie znalezionego maksimum oraz amplitudę tego maksimum
+	return temp; //funkcja zwraca znaleziony załamek R (obiekt klasy)
+}
+
+//Funkcja progowania adaptacyjnego (State 3)
+int progowanie(double tab[], vector<ZalamkiR> vec, int nr, double max)
+{
+	double suma=0;
+	double prog=max;  //początkowy próg równy znalezionej maksymalnej wartości
+
+	if(!vec.empty()) //jeśli są już jakieś znalezione załamki, wyliczamy średnią z ich amplitud
+	{
+		for(int i=0;i<vec.size();i++)
+		{
+			double suma=suma+vec[i].max_amp;
+		}
+
+		double mean=suma/vec.size();
+		prog=mean;
+	}
+
+	int numer=nr; //zwracana zmienna, wyznaczająca indeks próbki o wartości wyższej niż próg
+
+	for(int i=nr; nr+i<650000; i++)
+	{
+		prog=prog*0.98165; //powolne zmniejszanie progu
+
+		if(tab[nr+i]>prog) //jeśli wartość przekroczy próg
+		{
+			numer=nr+i; //zapisanie indeksu próbki
+			/*pętla teoretycznie może wykonać się 1000 razy, ale w praktyce wcześniej zostanie znaleziona wartość
+			większa niż próg, dlatego w takim przypadku wychodzimy z pętli*/
+			break;
+		}
+	}
+
+	return numer;
+}
